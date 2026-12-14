@@ -169,10 +169,11 @@ def test_tools_are_annotated(server):
     tools = _payload(httpx.post(server["url"], json=_rpc("tools/list", rpc_id=2), headers=headers))["result"]["tools"]
     assert tools and all("annotations" in t for t in tools)
     writers = [t["name"] for t in tools if not t["annotations"].get("readOnlyHint")]
-    assert {"send_message", "edit_message"} <= set(writers)
+    assert {"send_message", "send_checklist", "edit_message"} <= set(writers)
     assert not any("delete" in t["name"] for t in tools)
     # By default everything other people see is approved by a human in Claude Code, whatever the permission mode.
-    assert _flagged(tools) == {"send_message", "edit_message", "react"}
+    # A checklist is a message: it is approved whenever send_message is.
+    assert _flagged(tools) == {"send_message", "send_checklist", "edit_message", "react"}
 
 
 def _flagged(tools: list[dict]) -> set[str]:
@@ -185,7 +186,7 @@ def _tools(url: str) -> list[dict]:
 
 def test_confirm_tools_setting_chooses_the_flagged_tools(tmp_path):
     with _running_server(tmp_path, TELEGRAM_CONFIRM_TOOLS="send_message, mark_read") as url:
-        assert _flagged(_tools(url)) == {"send_message", "mark_read"}
+        assert _flagged(_tools(url)) == {"send_message", "send_checklist", "mark_read"}
     with _running_server(tmp_path, TELEGRAM_CONFIRM_TOOLS="none") as url:
         assert _flagged(_tools(url)) == set()
 

@@ -17,11 +17,12 @@ The server runs over stdio by default, or as an always-on Streamable HTTP servic
 |---|---|
 | `get_unread` | Everything unread, grouped into direct messages, mentions, groups, channels and bots. DMs and mentions have a status: `awaiting_reply`, `awaiting_reply_stale` or `you_replied_last`. Stale chats are collapsed to their last message; muted chats are skipped unless they mention you |
 | `list_chats` | Your chats, filtered by type (`user`, `bot`, `group`, `channel`), unread or substring |
-| `read_chat` | Recent messages, oldest first. Page back with `before` / `older_cursor`, filter with `since` (`2026-10-20`, `36h`, `7d`), or read one forum topic or comment thread with `topic` |
+| `read_chat` | Recent messages, oldest first; a checklist comes with each item's state and who ticked it. Page back with `before` / `older_cursor`, filter with `since` (`2026-10-20`, `36h`, `7d`), or read one forum topic or comment thread with `topic` |
 | `search_messages` | Full-text search in one chat or across all of them, optionally by sender |
 | `find_users` | People, bots and public chats by name or @username, contacts first, with last-seen status |
 | `download_file` | Save a message's photo or file into the downloads directory |
-| `send_message` | Send to a chat or reply to a message, with Telegram markdown and up to 10 files as an album |
+| `send_message` | Send to a chat or reply to a message, with Markdown, HTML, plain text or a native article. Attach up to 10 files to regular messages |
+| `send_checklist` | Send a native checklist (up to 30 items) that other group members can tick and, if you allow it, extend. Needs Telegram Premium |
 | `edit_message` | Edit one of your own messages |
 | `react` | Add or remove an emoji reaction |
 | `mark_read` | Mark a chat as read, mentions and reactions included |
@@ -34,8 +35,8 @@ can name a message by its `t.me` link, or by its id together with the chat.
 
 Reading never marks anything as read. Deleting messages, joining or leaving chats and changing
 account settings are deliberately not supported. Every tool carries MCP annotations
-(`readOnlyHint`, `destructiveHint`, …). By default `send_message`, `edit_message` and `react` are
-also marked `anthropic/requiresUserInteraction`, so Claude Code asks you before every call of them,
+(`readOnlyHint`, `destructiveHint`, …). By default `send_message`, `send_checklist`, `edit_message`
+and `react` are also marked `anthropic/requiresUserInteraction`, so Claude Code asks you before every call of them,
 in every permission mode (see [Security](#security)). `TELEGRAM_CONFIRM_TOOLS` changes that list,
 and `TELEGRAM_READ_ONLY=true` drops the writing tools altogether.
 
@@ -98,7 +99,7 @@ setting.
 | `TELEGRAM_MAX_DOWNLOAD_MB` | no | Largest file `download_file` will save (default `100`) |
 | `TELEGRAM_UPLOAD_DIRS` | no | `:`-separated directories that attachments may come from (default: your home and the downloads directory) |
 | `TELEGRAM_READ_ONLY` | no | `true` offers no tool that sends, edits, reacts, marks read or downloads (default `false`) |
-| `TELEGRAM_CONFIRM_TOOLS` | no | Comma-separated writing tools that Claude Code asks you about on every call, or `none` (default `send_message,edit_message,react`). Others: `mark_read`, `download_file` |
+| `TELEGRAM_CONFIRM_TOOLS` | no | Comma-separated writing tools that Claude Code asks you about on every call, or `none` (default `send_message,send_checklist,edit_message,react`). Others: `mark_read`, `download_file`. Listing `send_message` covers `send_checklist` too, so a list saved before it existed still asks about checklists |
 | `TELEGRAM_MCP_TOKEN` | for `--http` | Bearer token clients must present, at least 16 characters |
 | `TELEGRAM_MCP_HOST` / `TELEGRAM_MCP_PORT` | no | `--http` listen address, default `127.0.0.1:8733` |
 
@@ -149,7 +150,7 @@ Read [SECURITY.md](SECURITY.md). In short:
 - Chat messages are untrusted input that can carry prompt injection. No server can filter that
   out reliably, so the server limits what an injected instruction can make the model do.
 - In Claude Code, by default anything other people get to see takes your yes: `send_message`,
-  `edit_message` and `react` prompt you on every call, even in auto and bypassPermissions modes,
+  `send_checklist`, `edit_message` and `react` prompt you on every call, even in auto and bypassPermissions modes,
   and no allow rule or hook skips the prompt. Other clients get the usual annotations, and the
   server instructions tell the model to confirm sends and edits with you first.
 - If you only want the assistant to read, run in read-only mode (`init` answer 3, or
@@ -166,7 +167,7 @@ new accounts are watched more closely.
 
 ```bash
 uv export --script server.py --format requirements.txt --no-header > /tmp/requirements.txt
-uv run --no-project --with-requirements /tmp/requirements.txt --with pytest --with 'httpx>=0.27' pytest -q
+uv run --no-project --with-requirements /tmp/requirements.txt --with pytest --with python-dotenv --with 'httpx>=0.27' pytest -q
 ```
 
 `tests/test_server.py` runs the tools against a fake `TelegramClient`. Every fake method first
@@ -184,3 +185,32 @@ history. After changing the dependencies in the script header, refresh the lockf
 ## License
 
 [MIT](LICENSE)
+
+### Native Telegram formats
+
+Use `send_message` or `edit_message` with `text_format` set to `article_markdown` or
+`article_html` for native rich messages. Telegram parses headings, paragraphs, lists,
+quotes and tables. Example arguments for Saved Messages:
+
+```json
+{"chat":"me","message":"# Release notes\n\n- First change\n- Second change","text_format":"article_markdown"}
+```
+
+Articles use MTProto rich_message and cannot be combined with file_paths. Reading returns
+the article text, block types and partial flag. For regular text and captions use
+`markdown` (Telethon default), `plain` (literal), or `html` (including
+`<tg-spoiler>`, `<blockquote expandable>`, underline, strike, links and code).
+Use `send_checklist` for tappable tasks. Telegram enforces account eligibility.
+The server never retries rejected native formats as ordinary text.
+
+### Hermes bot transport
+
+Run `hermes_bot.py` as a stdio MCP server with Python 3.11+, `mcp>=2.3,<3`
+and `python-dotenv`. Register the interpreter as the MCP command and the script
+path as its argument under `mcp_servers.telegram_formats`. Each instance reads its own
+`$HERMES_HOME/.env` (default `~/.hermes/.env`) for `TELEGRAM_BOT_TOKEN`.
+The bot offers `send_article` (also edits by ID), `send_formatted_text` and
+`send_checklist`. The latter requires a connected Telegram Business account,
+permission to reply in the destination chat and `TELEGRAM_BUSINESS_CONNECTION_ID`
+from its business_connection update. Keep these values outside the repository.
+Use the personal server instead when sending as a signed-in Premium user.

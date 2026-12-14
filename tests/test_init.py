@@ -151,7 +151,7 @@ def test_invalid_answers_are_asked_again(tmp_path):
     [
         # api_id, profile, [downloads, uploads,] transport, [write,] login
         (("", "1", "", "", "", "n"), {}),
-        (("", "2", "", "", "", "y", "n"), {"TELEGRAM_CONFIRM_TOOLS": "send_message,edit_message,react,mark_read,download_file"}),
+        (("", "2", "", "", "", "y", "n"), {"TELEGRAM_CONFIRM_TOOLS": "send_message,send_checklist,edit_message,react,mark_read,download_file"}),
         (("", "3", "", "y", "n"), {"TELEGRAM_READ_ONLY": "true"}),
     ],
 )
@@ -168,6 +168,13 @@ def test_a_custom_approval_list_can_be_kept(tmp_path):
     setup(tmp_path, answers).main()
     assert answers.prompts[1] == "  Choice [4]: "
     assert "TELEGRAM_CONFIRM_TOOLS=send_message\n" in config(tmp_path)
+
+
+def test_the_default_saved_before_send_checklist_is_still_the_default_profile(tmp_path):
+    write_config(tmp_path, f"TELEGRAM_API_ID=1\nTELEGRAM_API_HASH={HASH}\nTELEGRAM_CONFIRM_TOOLS=send_message,edit_message,react\n")
+    answers = Answers("", "", "", "", "", "n")
+    setup(tmp_path, answers).main()
+    assert answers.prompts[1] == "  Choice [1]: "
 
 
 def test_http_service_is_installed_restarted_and_registered_with_the_token(tmp_path):
@@ -280,7 +287,10 @@ def test_systemd_words_are_quoted():
 def test_config_values_are_validated(monkeypatch):
     assert server._confirm_tools(None) == server.DEFAULT_CONFIRM_TOOLS
     assert server._confirm_tools(" none ") == ()
-    assert server._confirm_tools("send_message, mark_read,send_message") == ("send_message", "mark_read")
+    assert server._confirm_tools("send_message, mark_read,send_message") == ("send_message", "send_checklist", "mark_read")
+    # A list saved before send_checklist existed still covers it, and is recognised as the default.
+    assert set(server._confirm_tools("send_message,edit_message,react")) == set(server.DEFAULT_CONFIRM_TOOLS)
+    assert server._confirm_tools("send_checklist") == ("send_checklist",)
     with pytest.raises(SystemExit, match="delete_chat"):
         server._confirm_tools("delete_chat")
     monkeypatch.setenv("TELEGRAM_READ_ONLY", "maybe")

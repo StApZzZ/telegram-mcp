@@ -165,10 +165,10 @@ class FakeTelegram:
         )
         return custom.Dialog(self, raw, self.entities, msgs[-1] if msgs else None)
 
-    def sent(self, entity, text, reply_to):
+    def sent(self, entity, text, reply_to, media=None):
         self.next_id += 1
         header = types.MessageReplyHeader(reply_to_msg_id=reply_to) if reply_to else None
-        return self.add(entity, self.next_id, ME, text, timedelta(0), reply_to=header)
+        return self.add(entity, self.next_id, ME, text, timedelta(0), reply_to=header, media=media)
 
     def called(self, name: str) -> list[dict]:
         return [args for method, args in self.calls if method == name]
@@ -232,7 +232,10 @@ class FakeTelegram:
 
     @mirrors
     async def send_file(self, entity, file, caption, reply_to, silent, **_):
-        self.calls.append(("send_file", {"entity": entity, "file": file, "caption": caption, "reply_to": reply_to}))
+        self.calls.append(("send_file", {"entity": entity, "file": file, "caption": caption, "reply_to": reply_to, "silent": silent}))
+        if isinstance(file, types.InputMediaTodo):
+            # Telegram echoes a sent checklist back as MessageMediaToDo, with nothing ticked yet.
+            return self.sent(entity, "", reply_to, media=types.MessageMediaToDo(todo=file.todo))
         files = file if isinstance(file, list) else [file]
         sent = [self.sent(entity, caption if i == 0 else "", reply_to) for i in range(len(files))]
         return sent if isinstance(file, list) else sent[0]
@@ -433,6 +436,68 @@ def test_send_refuses_session_key_and_hidden_files(fake, tmp_path, monkeypatch, 
     assert not fake.called("send_file")
 
 
+def test_send_checklist_into_a_topic_by_link(fake):
+    result = run(server.send_checklist("Release", ["Tag", "  Deploy  "], reply_to="https://t.me/c/100/30"))
+    [call] = fake.called("send_file")
+    assert call["entity"] is INFRA and call["reply_to"] == 30 and call["silent"] is False and call["caption"] is None
+    todo = call["file"].todo
+    assert isinstance(call["file"], types.InputMediaTodo)
+    assert todo.title.text == "Release" and [(i.id, i.title.text) for i in todo.list] == [(1, "Tag"), (2, "Deploy")]
+    assert todo.others_can_complete is True and todo.others_can_append is None
+    assert result["status"] == "sent" and result["chat"] == "Infra"
+    assert result["media"] == {
+        "type": "checklist",
+        "title": "Release",
+        "items": [{"id": 1, "text": "Tag", "done": False}, {"id": 2, "text": "Deploy", "done": False}],
+        "others_can_complete": True,
+        "others_can_append": False,
+    }
+
+
+def test_send_checklist_can_be_closed_to_others(fake):
+    run(server.send_checklist("Mine", ["a"], chat="@bob", others_can_complete=False, others_can_append=True, silent=True))
+    [call] = fake.called("send_file")
+    todo = call["file"].todo
+    assert call["entity"] is BOB and call["silent"] is True
+    assert todo.others_can_complete is None and todo.others_can_append is True
+
+
+@pytest.mark.parametrize(
+    ("title", "items", "error"),
+    [
+        ("  ", ["a"], "title is empty"),
+        ("T", [], "non-empty items"),
+        ("T", ["a", " "], "non-empty items"),
+        ("T", ["x"] * 31, "at most 30 items"),
+    ],
+)
+def test_send_checklist_refuses_bad_input_before_anything_is_sent(fake, title, items, error):
+    with pytest.raises(server.ToolError, match=error):
+        run(server.send_checklist(title, items, chat="Infra"))
+    assert not fake.calls
+
+
+def test_send_checklist_needs_a_target(fake):
+    with pytest.raises(server.ToolError, match="chat or reply_to"):
+        run(server.send_checklist("T", ["a"]))
+
+
+def test_read_chat_shows_checklist_items_and_who_ticked_them(fake):
+    todo = types.TodoList(
+        title=types.TextWithEntities("Release", []),
+        list=[types.TodoItem(1, types.TextWithEntities("Tag", [])), types.TodoItem(2, types.TextWithEntities("Deploy", []))],
+        others_can_complete=True,
+    )
+    done = types.TodoCompletion(id=1, completed_by=types.PeerUser(BOB.id), date=NOW)
+    fake.add(INFRA, 36, ME, "", 0.1 * H, media=types.MessageMediaToDo(todo=todo, completions=[done]))
+    [msg] = run(server.read_chat("Infra", limit=1))["messages"]
+    assert msg["media"]["items"] == [
+        {"id": 1, "text": "Tag", "done": True, "done_by": BOB.id, "done_at": server._ts(NOW)},
+        {"id": 2, "text": "Deploy", "done": False},
+    ]
+    assert msg["media"]["others_can_complete"] is True and msg["media"]["others_can_append"] is False
+
+
 def test_edit_message_only_own(fake):
     with pytest.raises(server.ToolError, match="own messages"):
         run(server.edit_message(10, "hacked", chat="@bob"))
@@ -560,3 +625,56 @@ def test_download_limit_holds_when_the_reported_size_lies(fake, downloads, monke
 def test_download_without_a_file_is_refused(fake, downloads):
     with pytest.raises(server.ToolError, match="no photo or file"):
         run(server.download_file(33, chat="Infra"))
+
+
+def test_native_article_requests_and_readback(fake, monkeypatch):
+    async def resolve(entity):
+        return types.InputPeerSelf()
+
+    monkeypatch.setattr(fake, "get_input_entity", resolve, raising=False)
+    msg = fake.sent(BOB, "", None)
+    msg.rich_message = types.RichMessage(
+        [types.PageBlockHeading1(types.TextPlain("Title")),
+         types.PageBlockParagraph(types.TextBold(types.TextPlain("Body")))], [], []
+    )
+    monkeypatch.setattr(fake, "_get_response_message", lambda *_: msg, raising=False)
+    result = run(server.send_message("# Title", chat="@bob", reply_to=10, silent=True, text_format="article_markdown"))
+    req = fake.called("call")[-1]["request"]
+    assert isinstance(req, functions.messages.SendMessageRequest) and bytes(req)
+    assert req.message == "" and req.reply_to.reply_to_msg_id == 10 and req.silent
+    assert req.rich_message.markdown == "# Title"
+    assert result["text"] == "Title\nBody"
+    assert result["article"]["blocks"] == ["PageBlockHeading1", "PageBlockParagraph"]
+    run(server.edit_message(9, "<h1>Title</h1>", chat="@bob", text_format="article_html"))
+    req = fake.called("call")[-1]["request"]
+    assert isinstance(req, functions.messages.EditMessageRequest) and bytes(req)
+    assert req.id == 9 and req.rich_message.html == "<h1>Title</h1>"
+
+
+def test_article_with_files_rejected(fake):
+    with pytest.raises(server.ToolError, match="cannot attach"):
+        run(server.send_message("x", chat="@bob", file_paths=["a"], text_format="article_html"))
+    assert not fake.calls
+
+
+def test_hermes_native_payloads(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    import hermes_bot
+
+    monkeypatch.setattr(hermes_bot, "_call", lambda method, payload: (method, payload))
+    method, data = hermes_bot.send_article(123, "# Header")
+    assert method == "sendRichMessage" and data["rich_message"] == {"markdown": "# Header"}
+    method, data = hermes_bot.send_checklist(123, "List", ["one", "two"])
+    assert method == "sendChecklist"
+    assert data["checklist"]["tasks"] == [{"id": 1, "text": "one"}, {"id": 2, "text": "two"}]
+    assert data["checklist"]["others_can_mark_tasks_as_done"]
+    assert "text" not in data
+
+
+def test_html_spoilers_use_utf16_offsets():
+    text, entities = utils.sanitize_parse_mode(server._parse_mode("html")).parse(
+        "??<tg-spoiler><b>hi</b>!</tg-spoiler>"
+    )
+    assert text == "??hi!"
+    assert entities == [types.MessageEntitySpoiler(2, 3), types.MessageEntityBold(2, 2)]
+    assert server._parse_mode("plain") is None
