@@ -17,6 +17,9 @@ The server runs over stdio by default, or as an always-on Streamable HTTP servic
 |---|---|
 | `get_unread` | Everything unread, grouped into direct messages, mentions, groups, channels and bots. DMs and mentions have a status: `awaiting_reply`, `awaiting_reply_stale` or `you_replied_last`. Stale chats are collapsed to their last message; muted chats are skipped unless they mention you |
 | `list_chats` | Your chats, filtered by type (`user`, `bot`, `group`, `channel`), unread or substring |
+| `list_topics` | Search a forum by title and page through topics with `next_cursor` |
+| `create_topic` | Create a topic or return a matching topic. Use `topic_id` as `reply_to` in `send_message` |
+| `pin_message` | Pin a message by chat and numeric message ID, silently by default. Existing pins stay in place |
 | `read_chat` | Recent messages, oldest first; a checklist comes with each item's state and who ticked it. Page back with `before` / `older_cursor`, filter with `since` (`2026-10-20`, `36h`, `7d`), or read one forum topic or comment thread with `topic` |
 | `search_messages` | Full-text search in one chat or across all of them, optionally by sender |
 | `find_users` | People, bots and public chats by name or @username, contacts first, with last-seen status |
@@ -35,7 +38,7 @@ can name a message by its `t.me` link, or by its id together with the chat.
 
 Reading never marks anything as read. Deleting messages, joining or leaving chats and changing
 account settings are deliberately not supported. Every tool carries MCP annotations
-(`readOnlyHint`, `destructiveHint`, …). By default `send_message`, `send_checklist`, `edit_message`
+(`readOnlyHint`, `destructiveHint`, …). By default `send_message`, `send_checklist`, `create_topic`, `pin_message`, `edit_message`
 and `react` are also marked `anthropic/requiresUserInteraction`, so Claude Code asks you before every call of them,
 in every permission mode (see [Security](#security)). `TELEGRAM_CONFIRM_TOOLS` changes that list,
 and `TELEGRAM_READ_ONLY=true` drops the writing tools altogether.
@@ -99,7 +102,7 @@ setting.
 | `TELEGRAM_MAX_DOWNLOAD_MB` | no | Largest file `download_file` will save (default `100`) |
 | `TELEGRAM_UPLOAD_DIRS` | no | `:`-separated directories that attachments may come from (default: your home and the downloads directory) |
 | `TELEGRAM_READ_ONLY` | no | `true` offers no tool that sends, edits, reacts, marks read or downloads (default `false`) |
-| `TELEGRAM_CONFIRM_TOOLS` | no | Comma-separated writing tools that Claude Code asks you about on every call, or `none` (default `send_message,send_checklist,edit_message,react`). Others: `mark_read`, `download_file`. Listing `send_message` covers `send_checklist` too, so a list saved before it existed still asks about checklists |
+| `TELEGRAM_CONFIRM_TOOLS` | no | Comma-separated writing tools that Claude Code asks you about on every call, or `none` (default `send_message,send_checklist,create_topic,pin_message,edit_message,react`). Others: `mark_read`, `download_file`. Listing `send_message` covers `send_checklist`, `create_topic` and `pin_message` too, so a list saved before it existed still asks about checklists |
 | `TELEGRAM_MCP_TOKEN` | for `--http` | Bearer token clients must present, at least 16 characters |
 | `TELEGRAM_MCP_HOST` / `TELEGRAM_MCP_PORT` | no | `--http` listen address, default `127.0.0.1:8733` |
 
@@ -150,7 +153,7 @@ Read [SECURITY.md](SECURITY.md). In short:
 - Chat messages are untrusted input that can carry prompt injection. No server can filter that
   out reliably, so the server limits what an injected instruction can make the model do.
 - In Claude Code, by default anything other people get to see takes your yes: `send_message`,
-  `send_checklist`, `edit_message` and `react` prompt you on every call, even in auto and bypassPermissions modes,
+  `send_checklist`, `create_topic`, `pin_message`, `edit_message` and `react` prompt you on every call, even in auto and bypassPermissions modes,
   and no allow rule or hook skips the prompt. Other clients get the usual annotations, and the
   server instructions tell the model to confirm sends and edits with you first.
 - If you only want the assistant to read, run in read-only mode (`init` answer 3, or

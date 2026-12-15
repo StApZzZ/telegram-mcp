@@ -151,7 +151,7 @@ def test_invalid_answers_are_asked_again(tmp_path):
     [
         # api_id, profile, [downloads, uploads,] transport, [write,] login
         (("", "1", "", "", "", "n"), {}),
-        (("", "2", "", "", "", "y", "n"), {"TELEGRAM_CONFIRM_TOOLS": "send_message,send_checklist,edit_message,react,mark_read,download_file"}),
+        (("", "2", "", "", "", "y", "n"), {"TELEGRAM_CONFIRM_TOOLS": "send_message,send_checklist,create_topic,pin_message,edit_message,react,mark_read,download_file"}),
         (("", "3", "", "y", "n"), {"TELEGRAM_READ_ONLY": "true"}),
     ],
 )
@@ -287,7 +287,7 @@ def test_systemd_words_are_quoted():
 def test_config_values_are_validated(monkeypatch):
     assert server._confirm_tools(None) == server.DEFAULT_CONFIRM_TOOLS
     assert server._confirm_tools(" none ") == ()
-    assert server._confirm_tools("send_message, mark_read,send_message") == ("send_message", "send_checklist", "mark_read")
+    assert server._confirm_tools("send_message, mark_read,send_message") == ("send_message", "send_checklist", "create_topic", "pin_message", "mark_read")
     # A list saved before send_checklist existed still covers it, and is recognised as the default.
     assert set(server._confirm_tools("send_message,edit_message,react")) == set(server.DEFAULT_CONFIRM_TOOLS)
     assert server._confirm_tools("send_checklist") == ("send_checklist",)

@@ -678,3 +678,53 @@ def test_html_spoilers_use_utf16_offsets():
     assert text == "??hi!"
     assert entities == [types.MessageEntitySpoiler(2, 3), types.MessageEntityBold(2, 2)]
     assert server._parse_mode("plain") is None
+
+
+def test_forum_flow(fake, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(INFRA, "forum", True)
+    calls = []
+    topics = []
+
+    async def invoke(self, request):
+        calls.append(request)
+        if isinstance(request, functions.messages.GetForumTopicsRequest):
+            return SimpleNamespace(topics=topics, messages=[], order_by_create_date=True)
+        if isinstance(request, functions.messages.CreateForumTopicRequest):
+            action = types.MessageActionTopicCreate(title=request.title, icon_color=1)
+            return SimpleNamespace(updates=[SimpleNamespace(message=SimpleNamespace(id=42, action=action))])
+        raise AssertionError(request)
+
+    monkeypatch.setattr(FakeTelegram, "__call__", invoke)
+    assert run(server.create_topic("Infra", "Ops"))["topic_id"] == 42
+    topic = object.__new__(types.ForumTopic)
+    topic.id, topic.title, topic.date, topic.top_message = 42, "Ops", NOW, 43
+    topic.pinned = topic.closed = False
+    topics.append(topic)
+    assert run(server.create_topic("Infra", " ops "))["status"] == "exists"
+    assert run(server.list_topics("Infra"))["next_cursor"]["offset_topic"] == 42
+    assert len(calls) == 4
+    with pytest.raises(server.ToolError, match="not a forum"):
+        run(server.list_topics("News"))
+    with pytest.raises(server.ToolError, match="title"):
+        run(server.create_topic("Infra", "  "))
+
+
+def test_pin_message(fake, monkeypatch):
+    from types import SimpleNamespace
+
+    msg = SimpleNamespace(pinned=False)
+
+    async def fetch(entity, message_id):
+        assert entity is INFRA and message_id == 33
+        return msg
+
+    monkeypatch.setattr(server, "_get_message", fetch)
+    assert run(server.pin_message("Infra", 33))["status"] == "pinned"
+    msg.pinned = True
+    assert run(server.pin_message("Infra", 33))["status"] == "already_pinned"
+    [call] = fake.called("call")
+    req = call["request"]
+    assert isinstance(req, functions.messages.UpdatePinnedMessageRequest)
+    assert req.id == 33 and req.silent and req.peer is INFRA

@@ -173,7 +173,7 @@ def test_tools_are_annotated(server):
     assert not any("delete" in t["name"] for t in tools)
     # By default everything other people see is approved by a human in Claude Code, whatever the permission mode.
     # A checklist is a message: it is approved whenever send_message is.
-    assert _flagged(tools) == {"send_message", "send_checklist", "edit_message", "react"}
+    assert _flagged(tools) == {"send_message", "send_checklist", "create_topic", "pin_message", "edit_message", "react"}
 
 
 def _flagged(tools: list[dict]) -> set[str]:
@@ -186,7 +186,7 @@ def _tools(url: str) -> list[dict]:
 
 def test_confirm_tools_setting_chooses_the_flagged_tools(tmp_path):
     with _running_server(tmp_path, TELEGRAM_CONFIRM_TOOLS="send_message, mark_read") as url:
-        assert _flagged(_tools(url)) == {"send_message", "send_checklist", "mark_read"}
+        assert _flagged(_tools(url)) == {"send_message", "send_checklist", "create_topic", "pin_message", "mark_read"}
     with _running_server(tmp_path, TELEGRAM_CONFIRM_TOOLS="none") as url:
         assert _flagged(_tools(url)) == set()
 
